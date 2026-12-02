@@ -8,7 +8,8 @@
 //  • PeekDeterministic(N): walks only as far as the next transition
 //    is fully forced — when a RandomBranchState has >1 branch with
 //    positive weight, stops. Used for the above-enemy preview rows so
-//    we never leak RNG-derived information to the player.
+//    we never leak RNG-derived information to the player. Remaining
+//    slots past a random roll are filled with null ("unknown").
 //
 // Both call into MonsterMoveStateMachine's own States/StateLog
 // (public) and replicate RandomBranchState's eligibility math.
@@ -127,10 +128,12 @@ public static class MovePredictor
     //   - ConditionalBranchState                   → first true branch.
     //   - RandomBranchState w/ exactly one branch  → that branch.
     // Stops the moment the next step would require an RNG roll
-    // (>=2 eligible branches), so we never expose hidden info.
-    public static List<MoveState> PeekDeterministic(MonsterModel monster, int maxCount)
+    // (>=2 eligible branches), so we never expose hidden info. When it
+    // stops on such a roll, the remaining slots up to maxCount are
+    // filled with null so callers can render them as "unknown".
+    public static List<MoveState?> PeekDeterministic(MonsterModel monster, int maxCount)
     {
-        var result = new List<MoveState>();
+        var result = new List<MoveState?>();
         if (monster == null || maxCount <= 0) return result;
         var sm = GetStateMachine(monster);
         if (sm == null) return result;
@@ -144,12 +147,13 @@ public static class MovePredictor
         int originalLogCount = stateLog?.Count ?? -1;
         var walker = current;
         int sanity = maxCount * 10;
+        bool hitRandom = false;
 
         try
         {
             while (result.Count < maxCount && sanity-- > 0)
             {
-                string? nextId = TryForcedNext(walker, owner, sm);
+                string? nextId = TryForcedNext(walker, owner, sm, out hitRandom);
                 if (nextId == null || !states.TryGetValue(nextId, out var next)) break;
                 if (next is MoveState mv)
                 {
@@ -170,11 +174,19 @@ public static class MovePredictor
                 stateLog.RemoveRange(originalLogCount, stateLog.Count - originalLogCount);
             }
         }
+        if (hitRandom)
+        {
+            while (result.Count < maxCount) result.Add(null);
+        }
         return result;
     }
 
-    private static string? TryForcedNext(MonsterState walker, Creature owner, MonsterMoveStateMachine sm)
+    // randomBranch is set when the walk stopped because the next step
+    // needs an RNG roll among >=2 eligible branches.
+    private static string? TryForcedNext(MonsterState walker, Creature owner, MonsterMoveStateMachine sm,
+                                         out bool randomBranch)
     {
+        randomBranch = false;
         switch (walker)
         {
             case MoveState mv:
@@ -192,7 +204,7 @@ public static class MovePredictor
                     catch { return null; }
                     if (w > 0f)
                     {
-                        if (only != null) return null;
+                        if (only != null) { randomBranch = true; return null; }
                         only = sw.stateId;
                     }
                 }

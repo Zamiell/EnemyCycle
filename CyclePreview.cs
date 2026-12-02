@@ -50,7 +50,7 @@ public static class CyclePreview
     private const float SlideDuration = 0.35f;
 
     public static void Attach(NCreature creatureNode, MonsterModel monster,
-                              List<MoveState> peeked, IEnumerable<Creature> targets)
+                              List<MoveState?> peeked, IEnumerable<Creature> targets)
     {
         if (creatureNode == null) return;
         // Never mode: no preview rows, no hitbox above the enemy.
@@ -83,8 +83,10 @@ public static class CyclePreview
         // Detect rotation BEFORE rebuilding so we can animate the
         // transition. A rotation = the last build's "after-next" move
         // is the new build's "next" move (queue advanced by one).
-        string[] newIds = (peeked ?? new List<MoveState>())
-            .Where(m => m != null).Select(m => m.StateId ?? "").ToArray();
+        // Unknown (RNG-decided) slots are null and map to "" so they
+        // never count as a rotation match.
+        string[] newIds = (peeked ?? new List<MoveState?>())
+            .Select(m => m?.StateId ?? "").ToArray();
         string[] oldIds = anchor.HasMeta("ec_prev_ids")
             ? anchor.GetMeta("ec_prev_ids").AsStringArray()
             : Array.Empty<string>();
@@ -108,15 +110,19 @@ public static class CyclePreview
         rowsHost.AnchorRight = 1; rowsHost.AnchorBottom = 1;
         anchor.AddChild(rowsHost);
 
-        // Pre-measure deterministic rows (may be empty for monsters
-        // whose very next move is RNG-decided — we still keep an
-        // invisible click hitbox over the current intent so the modal
-        // remains reachable).
-        var rowSpecs = new List<(MoveState mv, float width)>();
+        // Pre-measure rows. A null entry is a move decided by an RNG
+        // roll — rendered as the game's "?" (UnknownIntent) so the
+        // player can tell the slot is hidden rather than missing.
+        var rowSpecs = new List<(MoveState? mv, float width)>();
         for (int i = 0; peeked != null && i < peeked.Count; i++)
         {
             var mv = peeked[i];
-            if (mv?.Intents == null || mv.Intents.Count == 0) continue;
+            if (mv == null)
+            {
+                rowSpecs.Add((null, IntentSize));
+                continue;
+            }
+            if (mv.Intents == null || mv.Intents.Count == 0) continue;
             float w = RowWidth(monster, mv);
             if (w > 0) rowSpecs.Add((mv, w));
         }
@@ -176,6 +182,15 @@ public static class CyclePreview
                 MouseFilter = Control.MouseFilterEnum.Ignore,
             };
             rowsHost.AddChild(rowControl);
+
+            if (mv == null)
+            {
+                AddUnknownIntent(rowControl, owner, targets, timeBase + globalIndex * 0.3f, rowHeight);
+                globalIndex++;
+                if (isRotation)
+                    StartSlideInAnimation(rowControl, rowTopY, rowHeight + RowVerticalGap);
+                continue;
+            }
 
             float x = 0f;
             NIntent? lastNi = null;
@@ -326,6 +341,28 @@ public static class CyclePreview
             host.Visible = shouldShow;
         }
         catch { /* hover is cosmetic — eat errors */ }
+    }
+
+    private static void AddUnknownIntent(Control rowControl, Creature owner,
+                                         IEnumerable<Creature> targets, float animTime, float rowHeight)
+    {
+        NIntent ni;
+        try { ni = NIntent.Create(animTime); }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"{EnemyCycleMod.LogPrefix}NIntent.Create (unknown): {ex.Message}");
+            return;
+        }
+        rowControl.AddChild(ni);
+        try { ni.UpdateIntent(new UnknownIntent(), targets, owner); }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"{EnemyCycleMod.LogPrefix}UpdateIntent (unknown): {ex.Message}");
+        }
+        ni.Scale = new Vector2(IntentScale, IntentScale);
+        ni.Modulate = new Color(1f, 1f, 1f, 0.95f);
+        ni.Position = new Vector2(0f, (rowHeight - IntentSize) * 0.5f);
+        ni.MouseFilter = Control.MouseFilterEnum.Pass;
     }
 
     private static float RowWidth(MonsterModel monster, MoveState mv)
